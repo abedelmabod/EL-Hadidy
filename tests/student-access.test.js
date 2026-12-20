@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createClient } from '@libsql/client';
 import { deviceBindingSchema, deviceProof } from '../api/_device-binding.js';
-import { sessionSchema, claimSession, verifySession, verifyLegacyMobileSession } from '../api/_student-session.js';
+import { sessionSchema, claimSession, releaseSession, verifySession, verifyLegacyMobileSession } from '../api/_student-session.js';
 import { setDesktopPermission, setStudentBan } from '../api/_student-access.js';
 import { readFile } from 'node:fs/promises';
 import { HttpError } from '../api/_quiz-server.js';
@@ -16,6 +16,26 @@ async function setup() {
   await setDesktopPermission(db, 'student', true);
   return db;
 }
+
+test('desktop approval preserves the phone session until explicit logout', async () => {
+  const db = await setup();
+  try {
+    await setDesktopPermission(db, 'student', false);
+    const mobile = await claimSession(db, 'student', deviceProof(phone), 'mobile', {});
+    const mobileHeaders = { ...phone, 'x-student-session': mobile.sessionToken };
+    const loginDesktop = () => claimSession(db, 'student', deviceProof(headers), 'windows', {});
+    for (const enabled of [true, true, false, true]) {
+      await setDesktopPermission(db, 'student', enabled);
+      await verifySession(db, mobileHeaders, deviceProof(phone));
+      await assert.rejects(loginDesktop(), { code: 'SESSION_ACTIVE', status: 409 });
+    }
+    await releaseSession(db, await verifySession(db, mobileHeaders, deviceProof(phone)));
+    const desktop = await loginDesktop();
+    await setDesktopPermission(db, 'student', true);
+    await verifySession(db, { ...headers, 'x-student-session': desktop.sessionToken }, deviceProof(headers));
+    await assert.rejects(claimSession(db, 'student', deviceProof(phone), 'mobile', {}), { code: 'SESSION_ACTIVE' });
+  } finally { db.close(); }
+});
 
 test('desktop permission and lease deletion roll back together on database failure', async () => {
   const db = await setup();

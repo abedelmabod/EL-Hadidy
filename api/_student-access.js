@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 export async function setDesktopPermission(db, uid, enabled) {
   await db.batch([
     { sql: 'INSERT INTO student_desktop_permissions VALUES (?, ?) ON CONFLICT(student_uid) DO UPDATE SET enabled = excluded.enabled', args: [uid, enabled ? 1 : 0] },
-    { sql: 'DELETE FROM student_active_sessions WHERE student_uid = ?', args: [uid] },
+    { sql: "DELETE FROM student_active_sessions WHERE student_uid = ? AND platform = 'windows' AND ? = 0", args: [uid, enabled ? 1 : 0] },
   ], 'write');
 }
 

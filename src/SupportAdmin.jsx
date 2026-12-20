@@ -706,7 +706,7 @@ function SupportAdmin({ setUser, theme, themeMode, toggleTheme, supportRequests 
                       await allowStudentDesktop(selectedStudent.id, true);
                       showToast('تم السماح بنسخة الكمبيوتر');
                     })} style={outlineButton(theme.info)}>السماح بنسخة الكمبيوتر</button>
-                    <button onClick={() => confirmAction('إلغاء نسخة الكمبيوتر؟', 'سيتم إنهاء الجلسة النشطة وإلغاء السماح.', async () => {
+                    <button onClick={() => confirmAction('إلغاء نسخة الكمبيوتر؟', 'سيتم إنهاء جلسة الكمبيوتر إن وُجدت وإلغاء السماح بالدخول منه.', async () => {
                       await allowStudentDesktop(selectedStudent.id, false);
                       showToast('تم إلغاء نسخة الكمبيوتر');
                     })} style={outlineButton(theme.danger)}>إلغاء السماح بنسخة الكمبيوتر</button>
