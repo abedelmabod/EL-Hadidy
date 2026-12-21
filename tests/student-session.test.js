@@ -1,4 +1,6 @@
 import test from 'node:test';
+import { EventEmitter } from 'node:events';
+import { waitForReset, notifyReset } from '../api/_device-reset-notice.js';
 import assert from 'node:assert/strict';
 import { createClient } from '@libsql/client';
 import { deviceProof, deviceBindingSchema } from '../api/_device-binding.js';
@@ -14,6 +16,39 @@ async function setup() {
   return db;
 }
 const profile = { id: 'student', name: 'Student', password: 'DO-NOT-EXPOSE', authUid: 'student' };
+for (const device of [pc, phone]) {
+  test('reset wakes only the revoked ' + device['x-client-platform'] + ' session', async () => {
+    const db = await setup();
+    try {
+      let listener;
+      const ref = {
+        onSnapshot(callback) {
+          listener = callback;
+          callback({ get: () => undefined });
+          return () => { listener = null; };
+        },
+        async update(fields) { listener({ get: key => fields[key] }); },
+      };
+      const response = new EventEmitter();
+      const proof = deviceProof(device);
+      const login = () => claimSession(db, 'student', proof, device['x-client-platform'], profile);
+      const check = token => verifySession(db, { ...device, 'x-student-session': token }, proof);
+      const old = await login();
+      const pending = assert.rejects(waitForReset(ref, response, () => check(old.sessionToken), 3000),
+        { code: 'SESSION_REVOKED', deviceReset: true });
+      await resetStudentDevices(db, 'student');
+      await notifyReset(ref);
+      await pending;
+      assert.equal(listener, null);
+      assert.equal(response.listenerCount('close'), 0);
+      const fresh = await login();
+      const next = waitForReset(ref, response, () => check(fresh.sessionToken), 3000);
+      await notifyReset(ref);
+      await next;
+      assert.equal((await check(fresh.sessionToken)).uid, 'student');
+    } finally { db.close(); }
+  });
+}
 test('legacy Firebase identity and proof only verify an existing matching mobile lease', async () => {
   const db = await setup();
   try {

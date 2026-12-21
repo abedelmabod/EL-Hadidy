@@ -1,3 +1,4 @@
+import { watchReset, notifyReset } from './_device-reset-notice.js';
 import { deviceProof, DeviceBindingError } from './_device-binding.js';
 import { getDatabase, HttpError, identify, requireDeviceManager } from './_quiz-server.js';
 import { claimSession, clientPlatform, releaseSession, resetStudentDevices, verifySession, verifyLegacyMobileSession } from './_student-session.js';
@@ -13,8 +14,15 @@ export default async function handler(req, res) {
     const database = await getDatabase();
     const body = typeof req.body === 'string' ? JSON.parse(req.body) : req.body || {};
     action = body.action;
-    if (['verify', 'logout'].includes(body.action) && req.headers['x-student-session']) {
+    if (['verify', 'logout', 'watch'].includes(body.action) && req.headers['x-student-session']) {
       const session = await verifySession(database, req.headers, deviceProof(req.headers), { allowExpired: body.action === 'logout' });
+      if (body.action === 'watch') {
+        if (clientPlatform(req.headers) !== 'windows') throw new HttpError(400, 'طلب غير صالح.');
+        await watchReset(session.profile.id || session.uid, res,
+          () => verifySession(database, req.headers, deviceProof(req.headers)));
+        if (res.destroyed) return;
+        return res.status(200).json({ ok: true, watched: true });
+      }
       if (body.action === 'logout') await releaseSession(database, session);
       return res.status(200).json({ ok: true });
     }
@@ -35,6 +43,7 @@ export default async function handler(req, res) {
       const student = await identity.store.collection('students').doc(body.studentId).get();
       if (!student.exists) throw new HttpError(404, 'الطالب غير موجود.');
       await resetStudentDevices(database, student.data().authUid || student.id);
+      await notifyReset(student.ref);
     } else if (['endSession', 'allowDesktop', 'setBan'].includes(body.action)) {
       await requireDeviceManager(identity);
       if (typeof body.studentId !== 'string' || !body.studentId || body.studentId.length > 128) throw new HttpError(400, 'الطالب مطلوب.');
@@ -63,7 +72,7 @@ export default async function handler(req, res) {
       const proof = deviceProof(req.headers);
       const platform = clientPlatform(req.headers);
       return res.status(200).json({ ok: true, ...await claimSession(database, identity.uid, proof, platform,
-        { id: results[0].id, ...profile }, { legacyIds: legacy }) });
+        { ...profile, id: results[0].id }, { legacyIds: legacy }) });
     } else if (['verify', 'logout'].includes(body.action)) {
       const session = await verifyLegacyMobileSession(database, identity.uid, req.headers, deviceProof(req.headers), {
         allowExpired: body.action === 'logout',
@@ -74,6 +83,8 @@ export default async function handler(req, res) {
   } catch (error) {
     if (error instanceof DeviceBindingError) {
       logDeviceSessionRejection(req, action, error.code, error.status);
+      if (error.deviceReset) return res.status(401).json({ code: error.code, deviceReset: true,
+        error: 'تم تسجيل خروجك بواسطة الإدارة. يمكنك تسجيل الدخول مرة أخرى من جهازك الجديد.' });
       return res.status(error.status).json({ code: error.code, error: deviceSessionMessage(error.code) });
     }
     if (error instanceof HttpError) {

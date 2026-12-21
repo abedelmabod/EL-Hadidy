@@ -5,6 +5,9 @@ const digest = (value) => createHash('sha256').update(value).digest('hex');
 const matches = (a, b) => typeof a === 'string' && typeof b === 'string'
   && a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
 export const sessionSchema = [
+  `CREATE TABLE IF NOT EXISTS student_reset_sessions (
+    token_hash TEXT PRIMARY KEY, platform TEXT NOT NULL, device_hash TEXT NOT NULL,
+    secret_hash TEXT NOT NULL, reset_at INTEGER NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS student_access_blocks (student_uid TEXT PRIMARY KEY, blocked INTEGER NOT NULL, operation_id TEXT NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS student_login_attempts (bucket TEXT PRIMARY KEY, started_at INTEGER NOT NULL, attempts INTEGER NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS student_desktop_permissions (student_uid TEXT PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 0)`,
@@ -77,7 +80,13 @@ export async function verifySession(db, headers, proof, { allowExpired = false }
   if (typeof token !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(token)) throw new DeviceBindingError('SESSION_REQUIRED', 401);
   const row = (await db.execute({ sql: `SELECT s.* FROM student_active_sessions s WHERE token_hash = ?
     AND NOT EXISTS (SELECT 1 FROM student_access_blocks b WHERE b.student_uid = s.student_uid AND b.blocked = 1)`, args: [digest(token)] })).rows[0];
-  if (!row || row.platform !== clientPlatform(headers) || !matches(row.device_hash, proof.idHash)
+  if (!row) {
+    const reset = (await db.execute({ sql: `SELECT 1 FROM student_reset_sessions
+      WHERE token_hash = ? AND platform = ? AND device_hash = ? AND secret_hash = ?`,
+      args: [digest(token), clientPlatform(headers), proof.idHash, proof.secretHash] })).rows[0];
+    throw Object.assign(new DeviceBindingError('SESSION_REVOKED', 401), { deviceReset: Boolean(reset) });
+  }
+  if (row.platform !== clientPlatform(headers) || !matches(row.device_hash, proof.idHash)
     || !matches(row.secret_hash, proof.secretHash)) throw new DeviceBindingError('SESSION_REVOKED', 401);
   if (!allowExpired && Date.now() - Date.parse(row.created_at) > 7 * 24 * 60 * 60 * 1000) throw new DeviceBindingError('SESSION_EXPIRED', 401);
   return { uid: row.student_uid, profile: JSON.parse(row.profile_json), tokenHash: row.token_hash };
@@ -124,5 +133,11 @@ export async function resetSessions(db, uid) {
 }
 
 export async function resetStudentDevices(db, uid) {
-  await db.batch([...deviceResetStatements(uid), ...sessionResetStatements(uid)], 'write');
+  const now = Date.now();
+  await db.batch([
+    { sql: 'DELETE FROM student_reset_sessions WHERE reset_at < ?', args: [now - 30 * 86400000] },
+    { sql: `INSERT OR REPLACE INTO student_reset_sessions
+      SELECT token_hash, platform, device_hash, secret_hash, ? FROM student_active_sessions WHERE student_uid = ?`, args: [now, uid] },
+    ...deviceResetStatements(uid), ...sessionResetStatements(uid),
+  ], 'write');
 }
